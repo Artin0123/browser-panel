@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { getConfig } from './config';
 import { localize } from './i18n';
-import { FrameProxy, isLocalDevHost } from './proxy';
+import { FrameProxy, isFrameBlockedByHeaders, isLocalDevHost } from './proxy';
 
 interface WebviewMessage {
 	type:
@@ -439,8 +439,7 @@ export class BrowserViewProvider implements vscode.WebviewViewProvider {
 					// it strips these headers; intent alone would misreport if start() failed).
 					const frameBlocked =
 						!(getConfig().proxyEnabled && this._proxy.listening) &&
-						(!!res.headers['x-frame-options'] ||
-							/frame-ancestors/i.test(String(res.headers['content-security-policy'] || '')));
+						isFrameBlockedByHeaders(res.headers, res.rawHeaders);
 					// Error-status detection: a 4xx/5xx document with an (almost) empty
 					// body renders as a bare white frame — indistinguishable from a
 					// dead navigation (observed: bot-protected sites answer proxied

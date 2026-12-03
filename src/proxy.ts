@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as http from 'http';
 import * as https from 'https';
 import * as zlib from 'zlib';
-import { CookieJar } from './cookie-jar';
+import { CookieJar, domainMatch } from './cookie-jar';
 
 /**
  * Local HTTP proxy that lets frame-blocked sites render inside the webview iframe.
@@ -369,6 +369,69 @@ export function isLocalDevHost(hostname: string): boolean {
 	return false;
 }
 
+/**
+ * Determine whether HTTP response headers block embedding inside a VS Code
+ * webview (`vscode-webview://` ancestor) in direct (non-proxy) mode.
+ *
+ * Per CSP2/CSP3, `frame-ancestors` obsoletes `X-Frame-Options` when present,
+ * and every CSP policy in the response is enforced independently. Only
+ * `vscode-webview:` (or `vscode-webview://*`) permits a VS Code webview
+ * ancestor (`*` in CSP does not match non-network custom schemes).
+ */
+export function isFrameBlockedByHeaders(
+	headers: http.IncomingHttpHeaders,
+	rawHeaders?: string[]
+): boolean {
+	const cspValues: string[] = [];
+	if (rawHeaders && rawHeaders.length > 0) {
+		for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+			if (rawHeaders[i].toLowerCase() === 'content-security-policy') {
+				cspValues.push(rawHeaders[i + 1]);
+			}
+		}
+	}
+	if (cspValues.length === 0) {
+		const csp = headers['content-security-policy'];
+		if (typeof csp === 'string') {
+			cspValues.push(csp);
+		} else if (Array.isArray(csp)) {
+			cspValues.push(...csp);
+		}
+	}
+
+	let hasFrameAncestors = false;
+	for (const raw of cspValues) {
+		for (const policy of raw.split(',')) {
+			const directives = policy
+				.split(';')
+				.map((d) => d.trim())
+				.filter((d) => d.length > 0);
+			const fa = directives.find((d) => /^frame-ancestors(\s|$)/i.test(d));
+			if (!fa) {
+				continue;
+			}
+			hasFrameAncestors = true;
+			const sources = fa
+				.split(/\s+/)
+				.slice(1)
+				.map((s) => s.toLowerCase());
+			const allowsWebview = sources.some(
+				(s) => s === 'vscode-webview:' || s === 'vscode-webview://*'
+			);
+			if (!allowsWebview) {
+				return true;
+			}
+		}
+	}
+	if (hasFrameAncestors) {
+		return false;
+	}
+
+	const xfo = headers['x-frame-options'];
+	const xfoStr = Array.isArray(xfo) ? xfo.join(', ') : String(xfo || '');
+	return xfoStr.trim().length > 0 && !/^\s*allowall\s*$/i.test(xfoStr);
+}
+
 export class FrameProxy {
 	private _server: http.Server | undefined;
 	private _port = 0;
@@ -731,9 +794,12 @@ export class FrameProxy {
 			socket.write('HTTP/1.1 101 Switching Protocols\r\n');
 			for (const [k, v] of Object.entries(res.headers)) {
 				if (k.toLowerCase() === 'set-cookie') {
-					continue; // never forward Set-Cookie to the browser
+					continue; // HttpOnly stays in CookieJar; non-HttpOnly rewritten below
 				}
 				socket.write(k + ': ' + (Array.isArray(v) ? v.join(', ') : String(v)) + '\r\n');
+			}
+			for (const sc of this._browserSetCookies(res, target)) {
+				socket.write('Set-Cookie: ' + sc + '\r\n');
 			}
 			socket.write('\r\n');
 			if (upHead && upHead.length) {
@@ -778,13 +844,75 @@ export class FrameProxy {
 		}
 	}
 
+	/**
+	 * Rewrite a single upstream Set-Cookie header for the per-target browser
+	 * origin (`http://t-<12hex>.localhost:<port>`), or return null if it must
+	 * stay extension-host-only.
+	 *
+	 * - `HttpOnly` cookies never enter the browser (handled exclusively by
+	 *   `CookieJar` so session tokens stay isolated from webview storage).
+	 * - Non-`HttpOnly` cookies (e.g. double-submit CSRF tokens read from
+	 *   `document.cookie`) are forwarded as host-only cookies scoped to the
+	 *   target's `t-<12hex>.localhost` origin with `SameSite=None; Secure` so
+	 *   Chromium accepts them inside the cross-site `vscode-webview://` iframe.
+	 */
+	private _rewriteBrowserSetCookie(raw: string, targetUrl: URL): string | null {
+		if (!raw || typeof raw !== 'string') {
+			return null;
+		}
+		const parts = raw.split(';');
+		const nameValue = parts[0].trim();
+		const eqIdx = nameValue.indexOf('=');
+		if (eqIdx <= 0 || !nameValue.slice(0, eqIdx).trim()) {
+			return null;
+		}
+		const reqHost = targetUrl.hostname.toLowerCase();
+		const keptAttrs: string[] = [];
+		for (let i = 1; i < parts.length; i++) {
+			const seg = parts[i].trim();
+			if (!seg) {
+				continue;
+			}
+			const attrEq = seg.indexOf('=');
+			const attrName = (attrEq === -1 ? seg : seg.slice(0, attrEq)).trim().toLowerCase();
+			const attrVal = attrEq === -1 ? '' : seg.slice(attrEq + 1).trim();
+			if (attrName === 'httponly') {
+				return null;
+			}
+			if (attrName === 'domain') {
+				const normalized = attrVal.replace(/^\.+/, '').toLowerCase();
+				if (normalized && !domainMatch(reqHost, normalized)) {
+					return null; // RFC 6265 §5.3: reject mismatched Domain
+				}
+				continue; // strip Domain so the cookie stays host-only on t-<id>.localhost
+			}
+			if (attrName === 'samesite' || attrName === 'secure' || attrName === 'partitioned') {
+				continue;
+			}
+			keptAttrs.push(seg);
+		}
+		keptAttrs.push('SameSite=None', 'Secure');
+		return [nameValue, ...keptAttrs].join('; ');
+	}
+
+	private _browserSetCookies(res: http.IncomingMessage, target: ProxyTarget): string[] {
+		const out: string[] = [];
+		for (const sc of this._rawHeaderValues(res, 'set-cookie')) {
+			const rewritten = this._rewriteBrowserSetCookie(sc, target.url);
+			if (rewritten) {
+				out.push(rewritten);
+			}
+		}
+		return out;
+	}
+
 	private _copyResponseHeaders(pres: http.IncomingMessage, target: ProxyTarget): http.OutgoingHttpHeaders {
 		this._receiveCookies(pres, target);
 		const outHeaders: http.OutgoingHttpHeaders = {};
 		for (const [k, v] of Object.entries(pres.headers)) {
 			const lk = k.toLowerCase();
 			if (lk === 'x-frame-options' || lk === 'set-cookie') {
-				continue; // strip frame-blocking; never forward Set-Cookie to the browser
+				continue; // strip frame-blocking; Set-Cookie handled selectively below
 			}
 			// Hop-by-hop headers must not be forwarded (and transfer-encoding in
 			// particular conflicts with the recomputed content-length on the inject
@@ -804,6 +932,10 @@ export class FrameProxy {
 				continue; // multi-policy aware handling after the loop
 			}
 			outHeaders[k] = v;
+		}
+		const browserCookies = this._browserSetCookies(pres, target);
+		if (browserCookies.length > 0) {
+			outHeaders['set-cookie'] = browserCookies;
 		}
 
 		// A CSP header VALUE is a comma-separated LIST OF POLICIES, each enforced

@@ -43,7 +43,7 @@ esbuild.buildSync({
 	logLevel: 'silent',
 });
 
-const { FrameProxy, SHIM_JS, isLocalDevHost } = require(BUNDLE);
+const { FrameProxy, SHIM_JS, isLocalDevHost, isFrameBlockedByHeaders } = require(BUNDLE);
 const {
 	CookieJar,
 	domainMatch,
@@ -479,7 +479,7 @@ eq('_stripCrossOrigin is a no-op without the attribute',
 {
 	const out = p._copyResponseHeaders(fakeRes(200, {
 		'x-frame-options': 'DENY',
-		'set-cookie': ['sid=1; Path=/'],
+		'set-cookie': ['sid=1; Path=/; HttpOnly'],
 		'cache-control': 'max-age=60',
 		expires: 'Thu, 01 Jan 1970 00:00:00 GMT',
 		pragma: 'cache',
@@ -489,7 +489,7 @@ eq('_stripCrossOrigin is a no-op without the attribute',
 		'content-length': '10',
 	}), TARGET);
 	eq('_copyResponseHeaders strips X-Frame-Options', 'x-frame-options' in out, false);
-	eq('_copyResponseHeaders drops Set-Cookie (proxy never persists logins)', 'set-cookie' in out, false);
+	eq('_copyResponseHeaders strips HttpOnly Set-Cookie from browser', 'set-cookie' in out, false);
 	eq('_copyResponseHeaders preserves upstream cache-control (per-target origin)', out['cache-control'], 'max-age=60');
 	eq('_copyResponseHeaders preserves validators', ['expires' in out, 'pragma' in out], [true, true]);
 	eq('_copyResponseHeaders drops hop-by-hop transfer-encoding', 'transfer-encoding' in out, false);
@@ -620,9 +620,12 @@ eq('pathMatch /foo vs /foo is true', pathMatch('/foo', '/foo'), true);
 		'set-cookie': ['dsh-auth=v1; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/; HttpOnly; SameSite=Strict'],
 	}, [
 		'Set-Cookie', 'dsh-auth=v1; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/; HttpOnly; SameSite=Strict',
-		'Set-Cookie', 'extra=2; Path=/',
+		'Set-Cookie', 'extra=2; Path=/; Domain=127.0.0.1; SameSite=Strict',
+		'Set-Cookie', 'evil=3; Path=/; Domain=other.test',
 	]), dshTarget);
-	eq('FrameProxy with jar still strips Set-Cookie from browser response', 'set-cookie' in resHeaders, false);
+	eq('FrameProxy keeps HttpOnly out of browser and forwards non-HttpOnly rewritten for per-target iframe',
+		resHeaders['set-cookie'],
+		['extra=2; Path=/; SameSite=None; Secure']);
 
 	const outReq = jp._outgoingHeaders(fakeReq({ cookie: 'browser=untrusted' }), dshTarget);
 	eq('FrameProxy attaches jar cookies and ignores browser cookie', outReq.cookie, 'dsh-auth=v1; extra=2');
@@ -844,6 +847,39 @@ for (const h of ['localhost', 'app.localhost', '127.0.0.1', '127.0.1.1', '::1', 
 for (const h of ['', 'example.com', 'antigravity.google.com', 'localhost.evil.com', '8.8.8.8', '172.15.0.1', '172.32.0.1', '192.167.1.1']) {
 	eq('isLocalDevHost rejects ' + (h || '(empty)'), isLocalDevHost(h), false);
 }
+
+// ---------------------------------------------------------------------------
+// isFrameBlockedByHeaders: direct-mode X-Frame-Options & CSP frame-ancestors.
+// ---------------------------------------------------------------------------
+eq('isFrameBlockedByHeaders allows clean headers', isFrameBlockedByHeaders({}), false);
+eq('isFrameBlockedByHeaders blocks X-Frame-Options: DENY',
+	isFrameBlockedByHeaders({ 'x-frame-options': 'DENY' }), true);
+eq('isFrameBlockedByHeaders blocks X-Frame-Options: SAMEORIGIN',
+	isFrameBlockedByHeaders({ 'x-frame-options': 'SAMEORIGIN' }), true);
+eq('isFrameBlockedByHeaders ignores legacy X-Frame-Options: ALLOWALL',
+	isFrameBlockedByHeaders({ 'x-frame-options': 'ALLOWALL' }), false);
+eq('isFrameBlockedByHeaders allows CSP frame-ancestors with vscode-webview:',
+	isFrameBlockedByHeaders({
+		'content-security-policy': "frame-ancestors 'self' http://localhost:* vscode-webview: vscode-file:; report-uri https://csp.withgoogle.com/csp/JetskiWeb",
+	}), false);
+eq('isFrameBlockedByHeaders allows CSP frame-ancestors with vscode-webview://*',
+	isFrameBlockedByHeaders({ 'content-security-policy': 'frame-ancestors vscode-webview://*' }), false);
+eq('isFrameBlockedByHeaders blocks CSP frame-ancestors without vscode-webview:',
+	isFrameBlockedByHeaders({ 'content-security-policy': "frame-ancestors 'self' http://localhost:*" }), true);
+eq('isFrameBlockedByHeaders blocks CSP frame-ancestors * (CSP * does not match vscode-webview:)',
+	isFrameBlockedByHeaders({ 'content-security-policy': 'frame-ancestors *' }), true);
+eq('isFrameBlockedByHeaders blocks when any CSP policy in list disallows vscode-webview:',
+	isFrameBlockedByHeaders({ 'content-security-policy': "frame-ancestors vscode-webview:, frame-ancestors 'self'" }), true);
+eq('isFrameBlockedByHeaders lets CSP frame-ancestors supersede X-Frame-Options',
+	isFrameBlockedByHeaders({
+		'x-frame-options': 'SAMEORIGIN',
+		'content-security-policy': 'frame-ancestors vscode-webview:',
+	}), false);
+eq('isFrameBlockedByHeaders falls back to X-Frame-Options when CSP has no frame-ancestors',
+	isFrameBlockedByHeaders({
+		'x-frame-options': 'DENY',
+		'content-security-policy': "default-src 'self'",
+	}), true);
 
 // ---------------------------------------------------------------------------
 try {

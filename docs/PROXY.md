@@ -109,7 +109,7 @@ CDN 只對站台的真實 origin 發 `Access-Control-Allow-Origin`。頁面若�
 
 補上瀏覽器端 cookie 轉發只對靠伺服器端 session 的普通站台有用（Django、Rails、PHP 那種），對第 3 層的硬否決照樣無效，而共用 origin 會帶進一批新邊界：domain 衝突、`HttpOnly` 失去意義、兩個站台互相看到對方的 cookie。因此**瀏覽器端轉發維持不做**。
 
-**代理端 cookie jar（v0.5.0 起內建於代理模式）**：可維持伺服器端 session cookie（如自架工具 `dsh web`、Django/Rails/PHP 等開發伺服器）。`Set-Cookie` 仍不轉發給瀏覽器，而是由擴充宿主在 `CookieJar` 中按目標 origin 自持並存入作業系統加密的 `SecretStorage`（跨 VS Code 重啟存活），出站請求再由代理組裝 `Cookie` 標頭；可用指令 **Clear Proxied Logins**（`browser.clearProxiedLogins`）清除。在 Per-Target Origin 架構下，各站台皆有獨立的 `t-<12hex>.localhost:<port>`，不再有共用 Origin 跨站互讀 cookie jar 的問題。
+**代理端 cookie jar（v0.5.0 起內建於代理模式）**：可維持伺服器端 session cookie（如自架工具 `dsh web`、Django/Rails/PHP 等開發伺服器）。`HttpOnly` 的 `Set-Cookie` 仍不轉發給瀏覽器，僅由擴充宿主在 `CookieJar` 中按目標 origin 自持並存入作業系統加密的 `SecretStorage`（跨 VS Code 重啟存活），出站請求再由代理組裝 `Cookie` 標頭；**非 `HttpOnly`** 的 `Set-Cookie`（例如前端透過 `document.cookie` 讀取的 Double-Submit CSRF token）除了寫入 `CookieJar` 外，亦會剝除 `Domain`（驗證匹配後改為 host-only）並改寫為 `SameSite=None; Secure` 轉發至該站專屬的 `t-<12hex>.localhost:<port>`，讓前端腳本可正常讀取而不跨站污染。可用指令 **Clear Proxied Logins**（`browser.clearProxiedLogins`）清除。在 Per-Target Origin 架構下，各站台皆有獨立的 `t-<12hex>.localhost:<port>`，不再有共用 Origin 跨站互讀 cookie jar 的問題。
 
 關閉 `browser.proxyEnabled` 時（直連模式），登入能成立的情況只有一種：站台本身允許被內嵌。cookie 存在 webview 的 Electron session 裡，跨 hide／show、Close／Reopen、編輯器重啟都在，只有「Developer: Clear Webview Storage」或站台自己的過期會清掉。需要外部身分的流程一律用選單的 **Open in external browser**。
 
@@ -145,4 +145,4 @@ CDN 只對站台的真實 origin 發 `Access-Control-Allow-Origin`。頁面若�
 
 ## 測試
 
-`npm test` 跑 `test/proxy-units.js`（191 項檢查）與 `test/webview-units.js`（72 項檢查）：用專案自己的 esbuild 打包 `src/proxy.ts` 再斷言，測的是出貨碼。涵蓋 `t-<12hex>.localhost` 目標隔離與 Host 防護、CSP 政策清單（含 `script-src-elem` 與 `'strict-dynamic'` nonce 抬升／簽發）、`crossorigin` 剝離、shim 注入點與跨重啟 token 相容、HTML `no-store` 與子資源快取分離、多層 relay 與 `srcdoc` 同源子框架補丁、`Sec-Fetch-Dest` 映射、SSRF 拒絕、`Next-Url`／`Referer` 映射、CookieJar、剪貼簿直接橋接（`writeText`／`write`／`execCommand('copy')`）與重定向改寫。
+`npm test` 跑 `test/proxy-units.js`（202 項檢查）與 `test/webview-units.js`（72 項檢查）：用專案自己的 esbuild 打包 `src/proxy.ts` 再斷言，測的是出貨碼。涵蓋 `t-<12hex>.localhost` 目標隔離與 Host 防護、直連模式 `isFrameBlockedByHeaders`（`frame-ancestors` 來源清單與 `vscode-webview:` 解析）、CSP 政策清單（含 `script-src-elem` 與 `'strict-dynamic'` nonce 抬升／簽發）、`crossorigin` 剝離、shim 注入點與跨重啟 token 相容、HTML `no-store` 與子資源快取分離、多層 relay 與 `srcdoc` 同源子框架補丁、`Sec-Fetch-Dest` 映射、SSRF 拒絕、`Next-Url`／`Referer` 映射、CookieJar 與非 `HttpOnly` Cookie 轉發、剪貼簿直接橋接（`writeText`／`write`／`execCommand('copy')`）與重定向改寫。
