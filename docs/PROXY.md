@@ -145,4 +145,4 @@ CDN 只對站台的真實 origin 發 `Access-Control-Allow-Origin`。頁面若�
 
 ## 測試
 
-`npm test` 跑 `test/proxy-units.js`（202 項檢查）與 `test/webview-units.js`（72 項檢查）：用專案自己的 esbuild 打包 `src/proxy.ts` 再斷言，測的是出貨碼。涵蓋 `t-<12hex>.localhost` 目標隔離與 Host 防護、直連模式 `isFrameBlockedByHeaders`（`frame-ancestors` 來源清單與 `vscode-webview:` 解析）、CSP 政策清單（含 `script-src-elem` 與 `'strict-dynamic'` nonce 抬升／簽發）、`crossorigin` 剝離、shim 注入點與跨重啟 token 相容、HTML `no-store` 與子資源快取分離、多層 relay 與 `srcdoc` 同源子框架補丁、`Sec-Fetch-Dest` 映射、SSRF 拒絕、`Next-Url`／`Referer` 映射、CookieJar 與非 `HttpOnly` Cookie 轉發、剪貼簿直接橋接（`writeText`／`write`／`execCommand('copy')`）與重定向改寫。
+`npm test` 跑 `test/proxy-units.js`（211 項檢查）與 `test/webview-units.js`（72 項檢查）：用專案自己的 esbuild 打包 `src/proxy.ts` 再斷言，測的是出貨碼。涵蓋 `t-<12hex>.localhost` 目標隔離與 Host 防護、直連模式 `isFrameBlockedByHeaders`（`frame-ancestors` 來源清單與 `vscode-webview:` 解析）、CSP 政策清單（含 `script-src-elem` 與 `'strict-dynamic'` nonce 抬升／簽發）、`crossorigin` 剝離、shim 注入點與跨重啟 token 相容、HTML `no-store` 與子資源快取分離、多層 relay 與 `srcdoc` 同源子框架補丁、`Sec-Fetch-Dest` 映射、SSRF 拒絕、`Next-Url`／`Referer` 映射、CookieJar 與非 `HttpOnly` Cookie 轉發、剪貼簿直接橋接（`writeText`／`write`／`execCommand('copy')`）與重定向改寫。

@@ -629,6 +629,23 @@ eq('pathMatch /foo vs /foo is true', pathMatch('/foo', '/foo'), true);
 
 	const outReq = jp._outgoingHeaders(fakeReq({ cookie: 'browser=untrusted' }), dshTarget);
 	eq('FrameProxy attaches jar cookies and ignores browser cookie', outReq.cookie, 'dsh-auth=v1; extra=2');
+
+	// _rewriteBrowserSetCookie edge cases
+	const subTarget = new URL('https://app.site.test/sub');
+	eq('_rewriteBrowserSetCookie rejects malformed cookie without =',
+		jp._rewriteBrowserSetCookie('noequals; Path=/', subTarget), null);
+	eq('_rewriteBrowserSetCookie rejects empty cookie name',
+		jp._rewriteBrowserSetCookie('=val; Path=/', subTarget), null);
+	eq('_rewriteBrowserSetCookie rejects CR/LF control chars',
+		jp._rewriteBrowserSetCookie('a=1\r\nX-Injected: 1', subTarget), null);
+	eq('_rewriteBrowserSetCookie strips HttpOnly case-insensitively',
+		jp._rewriteBrowserSetCookie('sid=1; Path=/; HTTPONLY', subTarget), null);
+	eq('_rewriteBrowserSetCookie strips matching subdomain Domain and normalizes SameSite/Secure/Partitioned',
+		jp._rewriteBrowserSetCookie('csrf=abc; Domain=.site.test; Path=/; Secure; SameSite=Lax; Partitioned; Max-Age=3600', subTarget),
+		'csrf=abc; Path=/; Max-Age=3600; SameSite=None; Secure');
+	eq('_rewriteBrowserSetCookie preserves Expires containing comma',
+		jp._rewriteBrowserSetCookie('csrf=abc; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/', subTarget),
+		'csrf=abc; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/; SameSite=None; Secure');
 }
 
 // ---------------------------------------------------------------------------
@@ -864,6 +881,18 @@ eq('isFrameBlockedByHeaders allows CSP frame-ancestors with vscode-webview:',
 	}), false);
 eq('isFrameBlockedByHeaders allows CSP frame-ancestors with vscode-webview://*',
 	isFrameBlockedByHeaders({ 'content-security-policy': 'frame-ancestors vscode-webview://*' }), false);
+eq('isFrameBlockedByHeaders allows CSP frame-ancestors with vscode-webview://*:*',
+	isFrameBlockedByHeaders({ 'content-security-policy': 'frame-ancestors vscode-webview://*:*' }), false);
+eq('isFrameBlockedByHeaders inspects multiple rawHeaders CSP lines independently',
+	isFrameBlockedByHeaders({}, [
+		'Content-Security-Policy', 'frame-ancestors vscode-webview:',
+		'Content-Security-Policy', "frame-ancestors 'self'",
+	]), true);
+eq('isFrameBlockedByHeaders allows when every rawHeaders CSP line with frame-ancestors permits vscode-webview:',
+	isFrameBlockedByHeaders({}, [
+		'Content-Security-Policy', "default-src 'self'",
+		'Content-Security-Policy', 'frame-ancestors vscode-webview: http://localhost:*',
+	]), false);
 eq('isFrameBlockedByHeaders blocks CSP frame-ancestors without vscode-webview:',
 	isFrameBlockedByHeaders({ 'content-security-policy': "frame-ancestors 'self' http://localhost:*" }), true);
 eq('isFrameBlockedByHeaders blocks CSP frame-ancestors * (CSP * does not match vscode-webview:)',

@@ -416,7 +416,10 @@ export function isFrameBlockedByHeaders(
 				.slice(1)
 				.map((s) => s.toLowerCase());
 			const allowsWebview = sources.some(
-				(s) => s === 'vscode-webview:' || s === 'vscode-webview://*'
+				(s) =>
+					s === 'vscode-webview:' ||
+					s === 'vscode-webview://*' ||
+					s === 'vscode-webview://*:*'
 			);
 			if (!allowsWebview) {
 				return true;
@@ -857,7 +860,7 @@ export class FrameProxy {
 	 *   Chromium accepts them inside the cross-site `vscode-webview://` iframe.
 	 */
 	private _rewriteBrowserSetCookie(raw: string, targetUrl: URL): string | null {
-		if (!raw || typeof raw !== 'string') {
+		if (!raw || typeof raw !== 'string' || /[\r\n]/.test(raw)) {
 			return null;
 		}
 		const parts = raw.split(';');

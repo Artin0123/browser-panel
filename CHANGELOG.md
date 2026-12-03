@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Direct mode: **reachability probe now parses CSP `frame-ancestors` source lists instead of blocking on keyword presence alone.** Responses whose `frame-ancestors` policies explicitly permit `vscode-webview:` (or `vscode-webview://*` / `vscode-webview://*:*`) are no longer falsely flagged as frame-blocked, and `frame-ancestors` properly supersedes `X-Frame-Options` per CSP2/CSP3 while still rejecting `frame-ancestors *` (since CSP `*` does not match non-network schemes).
+- Proxy: **non-`HttpOnly` `Set-Cookie` headers are forwarded to per-target `t-<12hex>.localhost:<port>` origins** (both HTTP responses and WebSocket `101` upgrades) so JS-readable cookies such as double-submit CSRF tokens are accessible via `document.cookie`. `Domain` attributes are validated against the target host and stripped (host-only), `SameSite`/`Secure`/`Partitioned` are normalized to `SameSite=None; Secure` for cross-site iframe acceptance, and `HttpOnly` session cookies remain exclusively in extension-host `CookieJar` (`SecretStorage`).
+
 ## [0.5.2] - 2026-11-24
 
 ### Fixed
